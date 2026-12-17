@@ -6,7 +6,7 @@ Three dedicated workspaces:
   - Developer: Dataset import, threshold tuning, evaluation runner, review queue, and diagnostics.
 
 Run with:
-    streamlit run app.py
+    streamlit run src/app.py
 
 Only BharatGen Param 2 Embedding is called as an AI model.
 """
@@ -16,28 +16,35 @@ from __future__ import annotations
 import html
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
 import streamlit as st
 
+SRC_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SRC_DIR.parent
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
 try:
     from dotenv import load_dotenv
 
-    load_dotenv()
+    load_dotenv(ROOT_DIR / ".env")
 except ImportError:
     pass
 
-from src.complaint_engine import MANUAL_REVIEW, ComplaintEngine
-from src.database import ComplaintDatabase
-from src.embedding import Param2EmbeddingClient
+from complaint_engine import MANUAL_REVIEW, ComplaintEngine
+from database import ComplaintDatabase
+from embedding import Param2EmbeddingClient
 
 APP_TITLE = "CivicConnect"
-DATA_DIR = Path("data")
+DATA_DIR = ROOT_DIR / "data"
+EVAL_DIR = ROOT_DIR / "evaluation"
 DB_PATH = DATA_DIR / "civicconnect.db"
 REF_CSV_PATH = DATA_DIR / "complaints.csv"
 EVAL_CSV_PATH = DATA_DIR / "eval_complaints.csv"
-EVAL_REPORT_PATH = DATA_DIR / "eval_report.json"
+EVAL_REPORT_PATH = EVAL_DIR / "evaluation.json"
 
 DEFAULT_THRESHOLDS: dict[str, float] = {
     "min_similarity": 0.55,
@@ -195,6 +202,7 @@ def _secret_or_env(name: str) -> str:
 
 @st.cache_resource(show_spinner=False)
 def get_database() -> ComplaintDatabase:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
     return ComplaintDatabase(DB_PATH)
 
 
@@ -211,7 +219,7 @@ def get_configuration() -> tuple[str, str | None]:
         or _secret_or_env("BHARATGEN_API_KEY")
     )
     if not api_key:
-        return "", "Param 2 API key not found. Add PARAM_API_KEY to your .env file."
+        return "", "Param 2 API key not found. Add PARAM_API_KEY to your .env file in the project root."
     return api_key, None
 
 
@@ -222,8 +230,8 @@ def show_setup_notice(problem: str) -> None:
     )
     with st.expander("Setup instructions"):
         st.write(
-            "The competition endpoint is configured in `embedding.py`. "
-            "Set your team key in `.env` or Streamlit secrets:"
+            "The competition endpoint is configured in `src/embedding.py`. "
+            "Set your team key in `.env` at the project root or in Streamlit secrets:"
         )
         st.code("PARAM_API_KEY=your_team_key", language="bash")
 
@@ -716,9 +724,9 @@ def _render_eval_report(report: dict[str, Any]) -> None:
                 st.divider()
 
     st.download_button(
-        "Download eval_report.json",
+        "Download evaluation.json",
         data=json.dumps(report, ensure_ascii=False, indent=2),
-        file_name="eval_report.json",
+        file_name="evaluation.json",
         mime="application/json",
     )
 
@@ -815,7 +823,7 @@ def render_judges_panel(
 
     with tab_eval:
         uploaded_report = st.file_uploader(
-            "Load an eval_report.json file (optional override)",
+            "Load an evaluation.json file (optional override)",
             type=["json"],
             key="judge_eval_upload",
         )
@@ -829,13 +837,13 @@ def render_judges_panel(
             try:
                 report = json.loads(EVAL_REPORT_PATH.read_text(encoding="utf-8"))
             except Exception as exc:
-                st.error(f"Could not read {EVAL_REPORT_PATH}: {exc}")
+                st.error(f"Could not read evaluation/evaluation.json: {exc}")
 
         if report is not None:
             _render_eval_report(report)
         else:
             st.info(
-                "No `data/eval_report.json` found yet. Run `python evaluate.py` in your terminal "
+                "No `evaluation/evaluation.json` found yet. Run `python src/evaluate.py --output evaluation/evaluation.json` "
                 "or trigger evaluation from the **Developer** panel to populate this dashboard."
             )
 
@@ -846,11 +854,11 @@ def render_judges_panel(
             "`POST https://api-3cf4b59f.bharatgen.com/v1/embeddings`.\n"
             "- **Payload:** `{\"model\": \"param2-embedding\", \"input\": \"<cleaned_text>\"}` "
             "— no LLMs, no rerankers, no external classifiers, no `nltk`/`langdetect`.\n"
-            "- **Preprocessing (`preprocessor.py`):** 100% Python stdlib (`re`, `unicodedata`, "
+            "- **Preprocessing (`src/preprocessor.py`):** 100% Python stdlib (`re`, `unicodedata`, "
             "`dataclasses`). Preserves Indic `ZWNJ`/`ZWJ`, counts Unicode `L`/`M` combining marks, "
             "redacts PII without English placeholders, and blocks XSS/SQLi/prompt overrides/gibberish "
             "before making any API call.\n"
-            "- **Routing (`complaint_engine.py`):** Civic mean-centered cosine similarity (removes "
+            "- **Routing (`src/complaint_engine.py`):** Civic mean-centered cosine similarity (removes "
             "shared embedding anisotropy; zero extra models) with raw cosine kept as the OOD floor, "
             "temperature-scaled softmax voting, clause-level multi-issue detection across Indic & "
             "English conjunctions, and first-class **`Manual Review`** routing.\n"
@@ -969,7 +977,7 @@ def render_developer_panel(
     st.divider()
     st.subheader("3. Run offline evaluation suite")
     st.caption(
-        "Runs `evaluate.py` on an isolated temporary DB and writes `data/eval_report.json` "
+        "Runs `src/evaluate.py` on an isolated temporary DB and writes `evaluation/evaluation.json` "
         "for the **Judges** panel."
     )
     eval_upload = st.file_uploader(
@@ -985,11 +993,12 @@ def render_developer_panel(
     if engine is not None and ref_ready and eval_ready:
         if st.button("Run evaluation & update Judges report"):
             DATA_DIR.mkdir(parents=True, exist_ok=True)
+            EVAL_DIR.mkdir(parents=True, exist_ok=True)
             if eval_upload is not None:
                 EVAL_CSV_PATH.write_bytes(eval_upload.getvalue())
             bar = st.progress(0.0, text="Starting evaluation…")
             try:
-                from src.evaluate import run_evaluation
+                from evaluate import run_evaluation
 
                 def _eval_progress(done: int, total: int, msg: str) -> None:
                     bar.progress(min(1.0, done / max(total, 1)), text=msg)
@@ -999,13 +1008,14 @@ def render_developer_panel(
                     EVAL_CSV_PATH,
                     output_json=EVAL_REPORT_PATH,
                     embedding_client=engine.embedding_client,
+                    cache_path=DATA_DIR / "embedding_cache.json",
                     run_ablation=run_ablation,
                     **st.session_state["thresholds"],
                     progress_callback=_eval_progress,
                 )
                 bar.progress(1.0, text="Evaluation complete!")
                 st.success(
-                    f"Saved {EVAL_REPORT_PATH} — overall accuracy: "
+                    f"Saved evaluation/evaluation.json — overall accuracy: "
                     f"**{report['metrics']['overall_accuracy']:.1%}** "
                     f"(switch to **Judges → Evaluation report**)."
                 )
@@ -1125,7 +1135,7 @@ def render_developer_panel(
         d2.metric("HTTP API calls", stats["api_calls"])
         d3.metric("Cache hits", stats["cache_hits"])
         d4.metric("Cached vectors", stats["cached_texts"])
-        st.caption(f"Database path: `{DB_PATH}` · Endpoint: `{engine.embedding_client.api_url}`")
+        st.caption(f"Database path: `data/civicconnect.db` · Endpoint: `{engine.embedding_client.api_url}`")
         if st.button("Clear in-memory embedding cache"):
             engine.embedding_client.clear_cache()
             st.success("Embedding cache cleared.")
